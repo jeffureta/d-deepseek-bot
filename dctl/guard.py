@@ -1,4 +1,4 @@
-"""Strict $0 DeepSeek :free policy enforcement and deterministic model ranking."""
+"""Strict DeepSeek model policy enforcement and deterministic Groq model ranking."""
 
 from __future__ import annotations
 
@@ -7,70 +7,69 @@ from typing import Any
 
 from dctl import CostPolicyBlockedError
 
-FREE_ROUTER_MODEL = "openrouter/free"
-_ALLOWED_PREFIXES = ("deepseek/", "tngtech/deepseek-")
-_PRICING_FIELDS = ("prompt", "completion", "request", "image")
-_VERSION_RE = re.compile(r"v(\d+(?:\.\d+)?)", re.IGNORECASE)
+_PARAM_SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)b\b", re.IGNORECASE)
+_FALLBACK_REASONING_MARKERS = ("qwen3", "gpt-oss", "reasoning", "r1")
 
 
-class ZeroCostGuard:
-    """Enforces that only $0 DeepSeek (:free) models (or opt-in openrouter/free) are used."""
+class GroqModelGuard:
+    """Enforces DeepSeek-only models on Groq by default, with opt-in reasoning fallback."""
 
     @staticmethod
-    def validate_model_id(model_id: str, *, allow_free_router: bool = False) -> str:
-        """Validate that model_id is a DeepSeek :free model (or openrouter/free if opted in)."""
-        cleaned = (model_id or "").strip()
-        if cleaned == FREE_ROUTER_MODEL and allow_free_router:
-            return cleaned
-        if not cleaned.startswith(_ALLOWED_PREFIXES) or not cleaned.endswith(":free"):
-            raise CostPolicyBlockedError(
-                f"Blocked model '{cleaned}': only 'deepseek/*:free' or 'tngtech/deepseek-*:free' "
-                "models are permitted (use --fallback-free-router for openrouter/free).",
-                details={"model": cleaned, "allow_free_router": allow_free_router},
-            )
-        return cleaned
+    def is_deepseek_model(model_id: str) -> bool:
+        return "deepseek" in (model_id or "").strip().lower()
 
     @staticmethod
-    def validate_pricing(pricing: dict[str, Any] | None) -> None:
-        """Verify all pricing fields in an OpenRouter model entry are zero."""
-        if not pricing:
-            return
-        for field in _PRICING_FIELDS:
-            if field not in pricing or pricing[field] is None:
-                continue
-            try:
-                cost = float(pricing[field])
-            except (TypeError, ValueError) as exc:
-                raise CostPolicyBlockedError(
-                    f"Blocked model with unparseable '{field}' pricing: {pricing[field]!r}",
-                    details={"field": field, "value": pricing[field]},
-                ) from exc
-            if cost != 0.0:
-                raise CostPolicyBlockedError(
-                    f"Blocked non-zero '{field}' pricing ({cost}); strictly $0 only.",
-                    details={"field": field, "cost": cost},
-                )
+    def is_fallback_reasoning_model(model_id: str) -> bool:
+        mid = (model_id or "").strip().lower()
+        return any(marker in mid for marker in _FALLBACK_REASONING_MARKERS)
 
     @classmethod
-    def rank_deepseek_free_models(cls, models: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Filter to valid DeepSeek :free models and rank by capability tier."""
-        valid: list[dict[str, Any]] = []
-        for entry in models:
-            model_id = str(entry.get("id", ""))
-            try:
-                cls.validate_model_id(model_id, allow_free_router=False)
-                cls.validate_pricing(entry.get("pricing"))
-            except CostPolicyBlockedError:
-                continue
-            valid.append(entry)
+    def validate_model_id(
+        cls, model_id: str, *, allow_fallback_reasoning: bool = False
+    ) -> str:
+        """Validate that model_id is a DeepSeek model (or Groq reasoning model if opted in)."""
+        cleaned = (model_id or "").strip()
+        if not cleaned:
+            raise CostPolicyBlockedError(
+                "Blocked empty model ID: only DeepSeek models are permitted by default.",
+                details={"model": cleaned, "allow_fallback_reasoning": allow_fallback_reasoning},
+            )
+        if cls.is_deepseek_model(cleaned):
+            return cleaned
+        if allow_fallback_reasoning and cls.is_fallback_reasoning_model(cleaned):
+            return cleaned
+        raise CostPolicyBlockedError(
+            f"Blocked model '{cleaned}': only DeepSeek models are permitted on Groq "
+            "(use --fallback-groq-reasoning for other Groq reasoning models).",
+            details={"model": cleaned, "allow_fallback_reasoning": allow_fallback_reasoning},
+        )
 
-        def _sort_key(entry: dict[str, Any]) -> tuple[int, int, float, int, str]:
-            mid = str(entry.get("id", "")).lower()
-            provider_tier = 0 if mid.startswith("deepseek/") else 1
-            is_r1 = 1 if "r1" in mid else 0
-            ver_match = _VERSION_RE.search(mid)
-            version_num = float(ver_match.group(1)) if ver_match else (3.5 if is_r1 else 0.0)
-            ctx = int(entry.get("context_length") or 0)
-            return (provider_tier, -int(version_num >= 4.0), -version_num, -ctx, mid)
+    @staticmethod
+    def _rank_key(entry: dict[str, Any]) -> tuple[int, int, str]:
+        mid = str(entry.get("id", "")).lower()
+        size_match = _PARAM_SIZE_RE.search(mid)
+        param_size = int(float(size_match.group(1))) if size_match else 0
+        ctx = int(entry.get("context_window") or entry.get("context_length") or 0)
+        return (-param_size, -ctx, mid)
 
-        return sorted(valid, key=_sort_key)
+    @classmethod
+    def rank_deepseek_models(cls, models: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Filter to active DeepSeek models on Groq and rank deterministically."""
+        valid = [
+            m
+            for m in models
+            if m.get("active", True) is not False and cls.is_deepseek_model(str(m.get("id", "")))
+        ]
+        return sorted(valid, key=cls._rank_key)
+
+    @classmethod
+    def rank_fallback_reasoning_models(cls, models: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Filter to active non-DeepSeek Groq reasoning models and rank deterministically."""
+        valid = [
+            m
+            for m in models
+            if m.get("active", True) is not False
+            and not cls.is_deepseek_model(str(m.get("id", "")))
+            and cls.is_fallback_reasoning_model(str(m.get("id", "")))
+        ]
+        return sorted(valid, key=cls._rank_key)

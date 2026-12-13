@@ -8,11 +8,8 @@ from pathlib import Path
 
 from dctl import AuthMissingError
 
-DEFAULT_KEY_PATH = Path.home() / ".config" / "dctl" / "openrouter.key"
-FALLBACK_KEY_PATHS = (
-    Path.home() / ".config" / "gctl" / "openrouter.key",
-    Path.home() / ".config" / "metactl" / "openrouter.key",
-)
+DEFAULT_KEY_PATH = Path.home() / ".config" / "dctl" / "groq.key"
+FALLBACK_KEY_PATHS: tuple[Path, ...] = ()
 DEFAULT_DATA_DIR = Path.cwd() / "data"
 
 
@@ -23,7 +20,7 @@ def get_db_path(data_dir: Path | None = None) -> Path:
 
 def get_catalog_cache_path(data_dir: Path | None = None) -> Path:
     base = data_dir or DEFAULT_DATA_DIR
-    return base / "catalog_cache.json"
+    return base / "groq_catalog_cache.json"
 
 
 def check_key_permissions(key_path: Path | None = None) -> bool:
@@ -61,10 +58,10 @@ def resolve_api_key(
     key_path: Path | None = None,
     fallback_paths: tuple[Path, ...] | None = None,
 ) -> tuple[str, str]:
-    """Resolve OpenRouter API key and return (key, source_description)."""
-    env_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    """Resolve Groq API key and return (key, source_description)."""
+    env_key = os.environ.get("GROQ_API_KEY", "").strip()
     if env_key:
-        return env_key, "env:OPENROUTER_API_KEY"
+        return env_key, "env:GROQ_API_KEY"
 
     path = key_path or DEFAULT_KEY_PATH
     if path.exists():
@@ -80,7 +77,7 @@ def resolve_api_key(
                 return fb_key, f"fallback:{fb_path}"
 
     raise AuthMissingError(
-        "OpenRouter API key not found. Set OPENROUTER_API_KEY or run 'dctl auth set'."
+        "Groq API key not found. Set GROQ_API_KEY or run 'dctl auth set'."
     )
 
 

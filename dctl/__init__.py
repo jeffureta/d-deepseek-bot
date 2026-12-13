@@ -1,6 +1,6 @@
-"""dctl: Strictly $0 cost-free DeepSeek OpenRouter Reasoning & Technical Bot CLI."""
+"""dctl: DeepSeek via Groq API Reasoning & Technical Bot CLI."""
 
-__version__ = "0.1.0"
+__version__ = "2.0.0"
 
 
 class DError(Exception):

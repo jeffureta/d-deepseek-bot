@@ -29,7 +29,8 @@ class TestCLI(unittest.TestCase):
             payload = json.loads(out)
             self.assertTrue(payload["ok"])
             self.assertTrue(payload["mock"])
-            self.assertEqual(payload["model"], "deepseek/deepseek-r1:free")
+            self.assertEqual(payload["provider"], "groq")
+            self.assertEqual(payload["model"], "deepseek-r1-distill-llama-70b")
             self.assertIn("binary search", payload["answer"].lower())
             self.assertIn("reasoning", payload)
 
@@ -39,19 +40,19 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(code_txt, 0)
             self.assertIn("Reasoning:", out_txt)
 
-    def test_ask_blocked_paid_model_returns_exit_2(self) -> None:
+    def test_ask_blocked_non_deepseek_model_returns_exit_2(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             code, out = self._run_cli(
                 [
                     "ask",
                     "hi",
                     "--model",
-                    "deepseek/deepseek-v3.2",
+                    "llama-3.3-70b-versatile",
                     "--json",
                     "--data-dir",
                     tmp,
                 ],
-                env={"OPENROUTER_API_KEY": "sk-test"},
+                env={"GROQ_API_KEY": "gsk-test"},
             )
             self.assertEqual(code, 2)
             payload = json.loads(out)
@@ -92,12 +93,13 @@ class TestCLI(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             code, out = self._run_cli(
                 ["doctor", "--json", "--data-dir", tmp],
-                env={"OPENROUTER_API_KEY": "sk-test"},
+                env={"GROQ_API_KEY": "gsk-test"},
             )
             self.assertEqual(code, 0)
             payload = json.loads(out)
             self.assertTrue(payload["ok"])
-            self.assertEqual(payload["key_source"], "env:OPENROUTER_API_KEY")
+            self.assertEqual(payload["provider"], "groq")
+            self.assertEqual(payload["key_source"], "env:GROQ_API_KEY")
 
 
 if __name__ == "__main__":

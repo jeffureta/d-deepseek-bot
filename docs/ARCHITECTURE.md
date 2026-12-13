@@ -1,12 +1,8 @@
-# Architecture: `dctl` (`d-deepseek-bot`)
+# D (`dctl`) v2.0.0 Architecture
 
-- **Runtime:** Stdlib-only Python `>=3.11` (zero third-party runtime dependencies) for low memory footprint on Apple Silicon (M1 8GB RAM).
-- **Modules:**
-  - `dctl/__init__.py`: Version & structured `DError` hierarchy with deterministic exit codes `1`–`6`.
-  - `dctl/guard.py`: `ZeroCostGuard` enforcing `deepseek/*:free`, `tngtech/deepseek-*:free`, opt-in `openrouter/free`, and `$0` pricing validation.
-  - `dctl/config.py`: Atomic `0600` key storage and env → `dctl` → `gctl` → `metactl` key resolution.
-  - `dctl/reasoning.py`: Extracts `<think>...</think>` and structured `reasoning` fields.
-  - `dctl/store.py`: SQLite WAL (`data/d.db`) bounded session memory.
-  - `dctl/web_lookup.py`: `$0` Wikipedia + DuckDuckGo Instant Answer grounding.
-  - `dctl/openrouter.py`: 15m TTL catalog cache (`data/catalog_cache.json`), fail-closed candidate resolution, `429`/`404`/`503` rotation, and offline `--mock`.
-  - `dctl/cli.py`: `dctl` CLI with consistent `--json` envelopes.
+1. **CLI (`dctl/cli.py`):** Stdlib `argparse` entrypoint (`auth`, `doctor`, `models`, `ask`, `search`, `history`) with `--json` structured output and deterministic exit codes (`0`-`6`).
+2. **Groq Client (`dctl/groq.py`):** Stdlib `urllib.request` client for `https://api.groq.com/openai/v1/models` and `/chat/completions`, `15m` catalog TTL cache (`data/groq_catalog_cache.json`), bounded `429` retry, and candidate rotation.
+3. **Model Guard (`dctl/guard.py`):** `GroqModelGuard` enforces DeepSeek-only models by default and supports opt-in `--fallback-groq-reasoning` for other Groq reasoning models.
+4. **Reasoning Parser (`dctl/reasoning.py`):** Separates `<think>...</think>` and `reasoning`/`reasoning_content` fields from final answers.
+5. **Session Store (`dctl/store.py`):** SQLite WAL (`data/d.db`) storing bounded recent turns per `--session`.
+6. **Web Lookup (`dctl/web_lookup.py`):** `$0` Wikipedia Action API + DuckDuckGo Instant Answer grounding.
