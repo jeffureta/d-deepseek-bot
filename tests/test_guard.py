@@ -1,101 +1,75 @@
-"""Tests for dctl.guard (ZeroCostGuard)."""
+"""Tests for dctl.guard (GroqModelGuard)."""
 
 import unittest
 
 from dctl import CostPolicyBlockedError
-from dctl.guard import FREE_ROUTER_MODEL, ZeroCostGuard
+from dctl.guard import GroqModelGuard
 
 
-class TestZeroCostGuard(unittest.TestCase):
-    def test_allows_deepseek_free_models(self) -> None:
+class TestGroqModelGuard(unittest.TestCase):
+    def test_allows_deepseek_models_on_groq(self) -> None:
         self.assertEqual(
-            ZeroCostGuard.validate_model_id("deepseek/deepseek-r1:free"),
-            "deepseek/deepseek-r1:free",
+            GroqModelGuard.validate_model_id("deepseek-r1-distill-llama-70b"),
+            "deepseek-r1-distill-llama-70b",
         )
         self.assertEqual(
-            ZeroCostGuard.validate_model_id("  tngtech/deepseek-r1t2-chimera:free  "),
-            "tngtech/deepseek-r1t2-chimera:free",
+            GroqModelGuard.validate_model_id("  deepseek-r1-distill-qwen-32b  "),
+            "deepseek-r1-distill-qwen-32b",
         )
 
-    def test_blocks_paid_and_other_provider_models(self) -> None:
+    def test_blocks_non_deepseek_models_by_default(self) -> None:
         for bad in (
             "",
             "   ",
-            "deepseek/deepseek-v3.2",
-            "deepseek/deepseek-r1-0528",
-            "google/gemma-4-31b-it:free",
-            "meta/muse-ember-1.1:free",
-            "openai/gpt-4o",
+            "llama-3.3-70b-versatile",
+            "qwen/qwen3-32b",
+            "openai/gpt-oss-120b",
+            "whisper-large-v3",
         ):
             with self.subTest(model=bad):
                 with self.assertRaises(CostPolicyBlockedError):
-                    ZeroCostGuard.validate_model_id(bad)
+                    GroqModelGuard.validate_model_id(bad)
 
-    def test_free_router_blocked_by_default_and_allowed_when_opted_in(self) -> None:
+    def test_fallback_reasoning_models_allowed_when_opted_in(self) -> None:
+        for model in ("qwen/qwen3-32b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"):
+            with self.subTest(model=model):
+                self.assertEqual(
+                    GroqModelGuard.validate_model_id(model, allow_fallback_reasoning=True),
+                    model,
+                )
         with self.assertRaises(CostPolicyBlockedError):
-            ZeroCostGuard.validate_model_id(FREE_ROUTER_MODEL)
+            GroqModelGuard.validate_model_id("whisper-large-v3", allow_fallback_reasoning=True)
+
+    def test_rank_deepseek_models_deterministic(self) -> None:
+        models = [
+            {"id": "deepseek-r1-distill-qwen-32b", "active": True, "context_window": 131072},
+            {"id": "deepseek-r1-distill-llama-8b", "active": True, "context_window": 131072},
+            {"id": "deepseek-r1-distill-llama-70b", "active": True, "context_window": 131072},
+            {"id": "deepseek-r1-distill-old", "active": False, "context_window": 131072},
+            {"id": "llama-3.3-70b-versatile", "active": True, "context_window": 131072},
+        ]
+        ranked = GroqModelGuard.rank_deepseek_models(models)
         self.assertEqual(
-            ZeroCostGuard.validate_model_id(FREE_ROUTER_MODEL, allow_free_router=True),
-            FREE_ROUTER_MODEL,
+            [m["id"] for m in ranked],
+            [
+                "deepseek-r1-distill-llama-70b",
+                "deepseek-r1-distill-qwen-32b",
+                "deepseek-r1-distill-llama-8b",
+            ],
         )
 
-    def test_validate_pricing_allows_zero_and_blocks_nonzero_or_invalid(self) -> None:
-        ZeroCostGuard.validate_pricing({"prompt": "0", "completion": 0, "request": "0.0"})
-        ZeroCostGuard.validate_pricing(None)
-
-        for bad_pricing in (
-            {"prompt": "0.0001", "completion": "0"},
-            {"prompt": "0", "completion": 0.5},
-            {"request": "0.01"},
-            {"image": "invalid"},
-        ):
-            with self.subTest(pricing=bad_pricing):
-                with self.assertRaises(CostPolicyBlockedError):
-                    ZeroCostGuard.validate_pricing(bad_pricing)
-
-    def test_rank_deepseek_free_models_deterministic(self) -> None:
+    def test_rank_fallback_reasoning_models(self) -> None:
         models = [
-            {
-                "id": "tngtech/deepseek-r1t2-chimera:free",
-                "context_length": 163840,
-                "pricing": {"prompt": "0", "completion": "0"},
-            },
-            {
-                "id": "deepseek/deepseek-v3-0324:free",
-                "context_length": 163840,
-                "pricing": {"prompt": "0", "completion": "0"},
-            },
-            {
-                "id": "deepseek/deepseek-r1:free",
-                "context_length": 163840,
-                "pricing": {"prompt": "0", "completion": "0"},
-            },
-            {
-                "id": "deepseek/deepseek-v4-flash:free",
-                "context_length": 262144,
-                "pricing": {"prompt": "0", "completion": "0"},
-            },
-            {
-                "id": "deepseek/deepseek-v3.2",  # paid -> excluded
-                "context_length": 163840,
-                "pricing": {"prompt": "0.27", "completion": "1.1"},
-            },
-            {
-                "id": "google/gemma-4-31b-it:free",  # non-deepseek -> excluded
-                "context_length": 131072,
-                "pricing": {"prompt": "0", "completion": "0"},
-            },
+            {"id": "deepseek-r1-distill-llama-70b", "active": True, "context_window": 131072},
+            {"id": "openai/gpt-oss-20b", "active": True, "context_window": 131072},
+            {"id": "openai/gpt-oss-120b", "active": True, "context_window": 131072},
+            {"id": "qwen/qwen3-32b", "active": True, "context_window": 131072},
+            {"id": "whisper-large-v3", "active": True, "context_window": 448},
         ]
-        ranked = ZeroCostGuard.rank_deepseek_free_models(models)
-        ranked_ids = [m["id"] for m in ranked]
+        ranked = GroqModelGuard.rank_fallback_reasoning_models(models)
         self.assertEqual(
-            ranked_ids,
-            [
-                "deepseek/deepseek-v4-flash:free",
-                "deepseek/deepseek-r1:free",
-                "deepseek/deepseek-v3-0324:free",
-                "tngtech/deepseek-r1t2-chimera:free",
-            ],
+            [m["id"] for m in ranked],
+            ["openai/gpt-oss-120b", "qwen/qwen3-32b", "openai/gpt-oss-20b"],
         )
 
 

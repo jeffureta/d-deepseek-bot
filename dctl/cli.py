@@ -21,7 +21,7 @@ from dctl.config import (
     resolve_api_key,
     save_api_key,
 )
-from dctl.openrouter import OpenRouterClient
+from dctl.groq import GroqClient
 from dctl.store import SessionStore
 from dctl.web_lookup import web_search
 
@@ -50,15 +50,15 @@ def _build_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         prog="dctl",
-        description="Strictly $0 DeepSeek OpenRouter Reasoning & Technical Bot CLI.",
+        description="DeepSeek via Groq API Reasoning & Technical Bot CLI.",
     )
     parser.add_argument("--version", action="version", version=f"dctl {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     # auth
-    auth_p = sub.add_parser("auth", help="Manage OpenRouter API key.")
+    auth_p = sub.add_parser("auth", help="Manage Groq API key.")
     auth_sub = auth_p.add_subparsers(dest="auth_cmd", required=True)
-    auth_set = auth_sub.add_parser("set", parents=[common], help="Store OpenRouter API key.")
+    auth_set = auth_sub.add_parser("set", parents=[common], help="Store Groq API key.")
     auth_set.add_argument("--stdin", action="store_true", help="Read key from stdin.")
     auth_sub.add_parser("status", parents=[common], help="Check API key resolution & permissions.")
     auth_sub.add_parser("clear", parents=[common], help="Remove stored dctl API key.")
@@ -67,13 +67,13 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("doctor", parents=[common], help="Run environment and policy diagnostics.")
 
     # models
-    models_p = sub.add_parser("models", parents=[common], help="List ranked DeepSeek :free models.")
+    models_p = sub.add_parser("models", parents=[common], help="List ranked DeepSeek models on Groq.")
     models_p.add_argument("--refresh", action="store_true", help="Bypass 15m catalog cache.")
 
     # ask
     ask_p = sub.add_parser("ask", parents=[common], help="Ask D a reasoning or technical question.")
     ask_p.add_argument("prompt", help="Prompt to send.")
-    ask_p.add_argument("--model", default=None, help="Explicit DeepSeek :free model ID.")
+    ask_p.add_argument("--model", default=None, help="Explicit DeepSeek model ID on Groq.")
     ask_p.add_argument("--session", default=None, help="Session ID for SQLite WAL memory.")
     ask_p.add_argument("--web", action="store_true", help="Attach $0 Wikipedia/DDG web grounding.")
     ask_p.add_argument(
@@ -82,9 +82,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Include DeepSeek <think> / reasoning trace in text output.",
     )
     ask_p.add_argument(
-        "--fallback-free-router",
+        "--fallback-groq-reasoning",
         action="store_true",
-        help="Opt into $0 openrouter/free if no DeepSeek :free model is live.",
+        help="Opt into other Groq reasoning models if no DeepSeek model is live.",
     )
     ask_p.add_argument("--mock", action="store_true", help="Run offline deterministic mock.")
 
@@ -102,12 +102,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _handle_auth(args: argparse.Namespace) -> int:
     if args.auth_cmd == "set":
-        raw = sys.stdin.read() if args.stdin else getpass.getpass("OpenRouter API key: ")
+        raw = sys.stdin.read() if args.stdin else getpass.getpass("Groq API key: ")
         path = save_api_key(raw, key_path=DEFAULT_KEY_PATH)
         if args.json:
             _emit_json({"ok": True, "key_path": str(path), "permissions_0600": True})
         else:
-            print(f"Saved OpenRouter API key to {path} (0600).")
+            print(f"Saved Groq API key to {path} (0600).")
         return 0
 
     if args.auth_cmd == "clear":
@@ -143,62 +143,74 @@ def _handle_auth(args: argparse.Namespace) -> int:
 
 def _handle_doctor(args: argparse.Namespace) -> int:
     try:
-        _, key_source = resolve_api_key(
+        api_key, key_source = resolve_api_key(
             key_path=DEFAULT_KEY_PATH, fallback_paths=FALLBACK_KEY_PATHS
         )
     except AuthMissingError:
+        api_key = None
         key_source = None
 
     cache_path = get_catalog_cache_path(args.data_dir)
     db_path = get_db_path(args.data_dir)
-    client = OpenRouterClient(cache_path=cache_path)
+    client = GroqClient(api_key=api_key, cache_path=cache_path)
 
     live_deepseek_count: int | None = None
     catalog_error: str | None = None
     try:
-        live_deepseek_count = len(client.list_deepseek_free_models(refresh=False))
+        live_deepseek_count = len(client.list_deepseek_models(refresh=False))
     except DError as exc:
         catalog_error = exc.message
 
     payload = {
         "ok": True,
         "version": __version__,
+        "provider": "groq",
         "python": sys.version.split()[0],
         "key_configured": key_source is not None,
         "key_source": key_source,
         "primary_key_0600": check_key_permissions(DEFAULT_KEY_PATH),
         "db_path": str(db_path),
         "catalog_cache_path": str(cache_path),
-        "live_deepseek_free_count": live_deepseek_count,
+        "live_deepseek_count": live_deepseek_count,
         "catalog_error": catalog_error,
     }
     if args.json:
         _emit_json(payload)
     else:
-        print(f"dctl {__version__} | python {payload['python']} | key={key_source}")
-        print(f"DeepSeek :free models: {live_deepseek_count} (error={catalog_error})")
+        print(f"dctl {__version__} (groq) | python {payload['python']} | key={key_source}")
+        print(f"DeepSeek models on Groq: {live_deepseek_count} (error={catalog_error})")
     return 0
 
 
 def _handle_models(args: argparse.Namespace) -> int:
-    client = OpenRouterClient(cache_path=get_catalog_cache_path(args.data_dir))
-    models = client.list_deepseek_free_models(refresh=args.refresh)
+    api_key, _ = resolve_api_key(key_path=DEFAULT_KEY_PATH, fallback_paths=FALLBACK_KEY_PATHS)
+    client = GroqClient(api_key=api_key, cache_path=get_catalog_cache_path(args.data_dir))
+    models = client.list_deepseek_models(refresh=args.refresh)
     if args.json:
         _emit_json(
             {
                 "ok": True,
+                "provider": "groq",
                 "count": len(models),
                 "models": [
-                    {"id": m.get("id"), "context_length": m.get("context_length")} for m in models
+                    {
+                        "id": m.get("id"),
+                        "context_window": m.get("context_window") or m.get("context_length"),
+                    }
+                    for m in models
                 ],
-                "fallback_free_router_available": True,
+                "fallback_groq_reasoning_available": True,
             }
         )
     else:
         if not models:
-            print("No active DeepSeek :free models found. Use --fallback-free-router for openrouter/free.")
+            print(
+                "No active DeepSeek models found on Groq. "
+                "Use --fallback-groq-reasoning for other Groq reasoning models."
+            )
         for m in models:
-            print(f"{m.get('id')} (ctx={m.get('context_length')})")
+            ctx = m.get("context_window") or m.get("context_length")
+            print(f"{m.get('id')} (ctx={ctx})")
     return 0
 
 
@@ -214,14 +226,14 @@ def _handle_ask(args: argparse.Namespace) -> int:
             key_path=DEFAULT_KEY_PATH, fallback_paths=FALLBACK_KEY_PATHS
         )
 
-    client = OpenRouterClient(
+    client = GroqClient(
         api_key=api_key,
         cache_path=get_catalog_cache_path(args.data_dir),
     )
     result = client.chat_completion(
         args.prompt,
         explicit_model=args.model,
-        allow_free_router=args.fallback_free_router,
+        allow_fallback_reasoning=args.fallback_groq_reasoning,
         history=history,
         web_results=web_results,
         mock=args.mock,
